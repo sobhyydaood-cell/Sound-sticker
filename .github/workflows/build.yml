@@ -1,0 +1,139 @@
+
+name: Build AI Game Player APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # الإصدار الرابع يتجنب حزمة tools القديمة
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+
+      # تثبيت إصدارات Android المطلوبة للمشروع
+      - name: Install Android SDK Packages
+        run: |
+          sdkmanager --install \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.9'
+
+      # البحث عن المشروع سواء كان داخل ZIP أو مرفوعًا مباشرة
+      - name: Prepare Android Project
+        shell: bash
+        run: |
+          mkdir -p extracted
+
+          if [ -f "$GITHUB_WORKSPACE/settings.gradle.kts" ] || \
+             [ -f "$GITHUB_WORKSPACE/settings.gradle" ]; then
+
+            PROJECT_DIR="$GITHUB_WORKSPACE"
+
+          else
+
+            mapfile -t ZIP_FILES < <(
+              find "$GITHUB_WORKSPACE" \
+                -type f -iname "*.zip" \
+                -not -path "*/.git/*" \
+                -not -path "*/extracted/*"
+            )
+
+            if [ "${#ZIP_FILES[@]}" -eq 0 ]; then
+              echo "ERROR: No project ZIP found."
+              exit 1
+            fi
+
+            if [ "${#ZIP_FILES[@]}" -gt 1 ]; then
+              echo "ERROR: Multiple ZIP files found."
+              printf '%s\n' "${ZIP_FILES[@]}"
+              echo "Keep only the correct project ZIP."
+              exit 1
+            fi
+
+            echo "Extracting: ${ZIP_FILES[0]}"
+            unzip -q "${ZIP_FILES[0]}" -d extracted
+
+            SETTINGS=$(find extracted -type f \
+              \( -name "settings.gradle.kts" \
+              -o -name "settings.gradle" \) | head -n 1)
+
+            if [ -z "$SETTINGS" ]; then
+              echo "ERROR: Gradle settings file not found."
+              exit 1
+            fi
+
+            PROJECT_DIR=$(dirname "$SETTINGS")
+
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Android project: $PROJECT_DIR"
+          ls -la "$PROJECT_DIR"
+
+      # بناء التطبيق
+      - name: Build APK
+        shell: bash
+        run: |
+          if [ -f "$PROJECT_DIR/gradlew" ]; then
+            chmod +x "$PROJECT_DIR/gradlew"
+            "$PROJECT_DIR/gradlew" \
+              -p "$PROJECT_DIR" \
+              --no-daemon assembleDebug
+          else
+            gradle \
+              -p "$PROJECT_DIR" \
+              --no-daemon assembleDebug
+          fi
+
+      # التأكد من وجود APK
+      - name: Find APK
+        shell: bash
+        run: |
+          APK=$(find "$PROJECT_DIR" \
+            -type f \
+            -path "*/build/outputs/apk/debug/*.apk" \
+            | head -n 1)
+
+          if [ -z "$APK" ]; then
+            echo "ERROR: APK was not generated."
+            exit 1
+          fi
+
+          mkdir -p final-apk
+          cp "$APK" final-apk/AI-Game-Player.apk
+
+          echo "APK successfully prepared."
+
+      # رفع التطبيق للتحميل
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AI-Game-Player-APK
+          path: final-apk/AI-Game-Player.apk
+          if-no-files-found: error
+          retention-days: 7
